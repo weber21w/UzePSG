@@ -7,12 +7,13 @@ if [ "$#" -eq 0 ]; then echo "Specify at least one player repository." >&2; exit
 for player_dir do
     test -f "$player_dir/default/Makefile"
     if [ "$mode" = --write ]; then mkdir -p "$player_dir/player_common"; fi
-    for source_file in "$source_dir"/*; do
-        name=${source_file##*/}
+    for part in player_common third_party/uzenet; do
+        source_root="$source_dir/../$part"
         if [ "$mode" = --write ]; then
-            cp "$source_file" "$player_dir/player_common/$name"
+            mkdir -p "$player_dir/$part"
+            cp -R "$source_root/." "$player_dir/$part/"
         else
-            cmp "$source_file" "$player_dir/player_common/$name"
+            diff -qr "$source_root" "$player_dir/$part"
         fi
     done
 done

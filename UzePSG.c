@@ -1,4 +1,6 @@
 #include "UzePSG.h"
+#include "player_config.h"
+#include "player_common/player_network_adapter.h"
 #include "player_common/vgm_metadata.h"
 #include "player_common/title_scroll.h"
 
@@ -744,15 +746,23 @@ static FRESULT load_vgm(u8 reload){
 	u16 off16 = (u16)(addr & 0xFFFF);
 
 	UINT br;
-	u8 buf[128];
+	u8 *buf=as8;
 	u32 vgm_size = 0;
 
 	while(1){
-		fr = pf_read(buf, sizeof(buf), &br);
-		while(rcv_spi()!=0xFF);
-		SD_DESELECT();
-		if(fr)
-			return fr;
+        for(u8 attempt=0;;attempt++){
+            fr=pf_read(buf,512,&br);
+            while(rcv_spi()!=0xFF);
+            SD_DESELECT();
+            if(fr==FR_OK || attempt==2)break;
+            /* Reopen after Petit FatFs aborts an SD read; retry the exact
+             * file offset before committing any bytes to the RAM image. */
+            SpiRamReadInto(0,0,as8,32);
+            fr=pf_open((const char*)as8);
+            if(fr==FR_OK)fr=pf_lseek(file_offset+vgm_size);
+            if(fr!=FR_OK)return fr;
+        }
+        if(fr!=FR_OK)return fr;
 		if(br==0)
 			break;
 
@@ -1265,6 +1275,12 @@ void FileSelectWindow(){
 	while(1){
 		WaitVsync(1);
 		UpdateCursor(SCREEN_TILES_V*TILE_HEIGHT);
+#if PLAYER_NETWORK
+        if((pad & BTN_SR) && !(oldpad & BTN_SR)){
+            PlayerBrowseNetwork();
+            goto FILE_SELECT_END;
+        }
+#endif
 		u8 line = (u8)(sprites[0].y/8);
 		u8 click=0;
 		if(lastclick<20)
@@ -1275,6 +1291,9 @@ void FileSelectWindow(){
 		if(layer == 1){
 			u8 *as8=(u8*)accum_span;
 			DrawWindow(4,2,22,SCREEN_TILES_V-3,PSTR("Select File"),PSTR("Cancel"),NULL);
+#if PLAYER_NETWORK
+            PlayerTextFlash(19,2,PSTR("R:NET"));
+#endif
 			u8 fline=0;
 			if(line<4)
 				fline = (foff)?foff+1:0;
@@ -1567,3 +1586,9 @@ MAIN_FAIL:
 	SoftReset();
 	return 0;
 }
+
+#if PLAYER_NETWORK
+static void PlayerPrepareNetwork(void){}
+static u8 PlayerStartNetworkFile(u32 size){vgm_cache_init(VGM_BASE_ADDR,size); if(start_vgm(1)) return 0; BuildCurrentSongTitle(); play_state=PS_LOADED|PS_PLAYING; return 1;}
+static void PlayerRestoreBundledFile(void){SpiRamWriteStringEntryFlash(0,PSTR(PLAYER_ROM_PATH)); if(load_vgm(0)==FR_OK) PlayerStartNetworkFile(vgmC.size);}
+#endif

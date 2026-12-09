@@ -21,3 +21,7 @@ __pycache__/
 !/vgm/ST-WOD-1.VGM
 
 /default/player_common_test
+
+/default/.player-build-config*
+
+/default/*.pack.properties*
