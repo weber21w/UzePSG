@@ -302,7 +302,6 @@ static u8 IsRootDir();
 static void UMPrint(u8 x, u8 y, const char *s);
 static void UMPrintChar(u8 x, u8 y, char c);
 static void PrintSongTitle(u8 x, u8 y, u8 len);
-static void InputDeviceHandler();
 static void UpdateCursor(u8 ylimit);
 static u8 ButtonHit(u8 x, u8 y, u8 w, u8 h);
 

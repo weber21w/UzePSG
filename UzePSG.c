@@ -1,4 +1,5 @@
 #include "UzePSG.h"
+#include "player_common/player_input.h"
 #include "player_config.h"
 #include "player_common/player_network_adapter.h"
 #include "player_common/vgm_metadata.h"
@@ -1100,100 +1101,10 @@ u8 ButtonHit(u8 x, u8 y, u8 w, u8 h){
 
 
 #define Wait200ns() asm volatile("lpm\n\tlpm\n\t")
-static void InputDeviceHandler(){
-	u8 i;
-	joypad1_status_lo = joypad2_status_lo = joypad1_status_hi = joypad2_status_hi = 0;
-
-	JOYPAD_OUT_PORT |= _BV(JOYPAD_LATCH_PIN);
-	for(i=0; i<9; i++)
-		Wait200ns();
-	JOYPAD_OUT_PORT &= ~(_BV(JOYPAD_LATCH_PIN));
-
-	for(i=0; i<16; i++){
-		joypad1_status_lo >>= 1; joypad2_status_lo >>= 1;
-		JOYPAD_OUT_PORT &= ~(_BV(JOYPAD_CLOCK_PIN));
-		if((JOYPAD_IN_PORT&(1<<JOYPAD_DATA1_PIN)) == 0)
-			joypad1_status_lo |= (1<<15);
-		if((JOYPAD_IN_PORT&(1<<JOYPAD_DATA2_PIN)) == 0)
-			joypad2_status_lo |= (1<<15);
-		JOYPAD_OUT_PORT |= _BV(JOYPAD_CLOCK_PIN);
-		for(u8 j=0; j<34; j++)
-			Wait200ns();
-	}
-
-	if(joypad1_status_lo == (BTN_START+BTN_SELECT+BTN_Y+BTN_B) || joypad2_status_lo == (BTN_START+BTN_SELECT+BTN_Y+BTN_B))
-		SoftReset();
-
-	for(i=0; i<9; i++)
-		Wait200ns();
-
-	for(i=0; i<16; i++){
-		joypad1_status_hi <<= 1;
-		joypad2_status_hi <<= 1;
-		JOYPAD_OUT_PORT &= ~(_BV(JOYPAD_CLOCK_PIN));
-		if((JOYPAD_IN_PORT&(1<<JOYPAD_DATA1_PIN)) == 0)
-			joypad1_status_hi |= 1;
-		if((JOYPAD_IN_PORT&(1<<JOYPAD_DATA2_PIN)) == 0)
-			joypad2_status_hi |= 1;
-		JOYPAD_OUT_PORT |= _BV(JOYPAD_CLOCK_PIN);
-		for(u8 j=0; j<34; j++)
-			Wait200ns();
-	}
-}
 
 
 void UpdateCursor(u8 ylimit){
-	InputDeviceHandler();
-	oldpad = pad;
-	pad = ReadJoypad(0);
-	u8 speed = (pad & BTN_SR) ? 1 : 2;
-
-	if(pad & BTN_LEFT){
-		sprites[0].x = (sprites[0].x<speed) ? 0:(sprites[0].x-speed);
-	}else if(pad & BTN_RIGHT){
-		u16 m=(SCREEN_TILES_H*TILE_WIDTH)-9;
-		sprites[0].x = (sprites[0].x+speed>m) ? m:(sprites[0].x+speed);
-	}
-	if(pad & BTN_UP){
-		sprites[0].y = (sprites[0].y<speed) ? 0:(sprites[0].y-speed);
-	}else if(pad & BTN_DOWN){
-		u16 m=ylimit-8+3;
-		sprites[0].y = (sprites[0].y+8+speed>m) ? (ylimit-8+3):(sprites[0].y+speed);
-	}
-
-	for(u8 i=0; i<2; i++){
-		u16 p = ReadJoypad(i);
-		if(!(p & MOUSE_SIGNATURE))
-			continue;
-		u8 xsign,ysign;
-		u16 dx,dy;
-		if(i==0){
-			dx = (joypad1_status_hi & 0x007F);
-			dy = (joypad1_status_hi>>8)&0x7F;
-			xsign=(joypad1_status_hi>>15)&1;
-			ysign=(joypad1_status_hi>>7)&1;
-		}else{
-			dx = (joypad2_status_hi & 0x007F);
-			dy = (joypad2_status_hi>>8)&0x7F;
-			xsign = (joypad2_status_hi>>15)&1;
-			ysign = (joypad2_status_hi>>7)&1;
-		}
-		if(xsign){
-			s16 nx=(s16)sprites[0].x - (s16)dx; sprites[0].x = (nx<0)?0:(u8)nx;
-		}else{
-			u16 nx=(u16)sprites[0].x + dx;
-			u16 lim=(SCREEN_TILES_H*TILE_WIDTH)-8;
-			sprites[0].x = (nx>lim) ? lim:(u8)nx;
-		}
-		if(ysign){
-			s16 ny=(s16)sprites[0].y - (s16)dy;
-			sprites[0].y = (ny<0)?0:(u8)ny;
-		}else{
-			u16 ny=(u16)sprites[0].y + dy;
-			u16 lim=ylimit-4;
-			sprites[0].y = (ny>lim) ? (u8)lim:(u8)ny;
-		}
-	}
+    PlayerInputUpdate(&pad,&oldpad,ylimit);
 }
 
 
@@ -1214,9 +1125,6 @@ static u8 g_song_title_tick;
 static u32 SongTitleAddr(void){
 	return (u32)(detected_ram - SONG_TITLE_BUF_LEN);
 }
-
-
-
 
 
 static void TitleResetScroll(void){
@@ -1275,6 +1183,7 @@ void FileSelectWindow(){
 	while(1){
 		WaitVsync(1);
 		UpdateCursor(SCREEN_TILES_V*TILE_HEIGHT);
+        if(player_input_key==PLAYER_KEY_ESCAPE)goto FILE_SELECT_END;
 #if PLAYER_NETWORK
         if((pad & BTN_SR) && !(oldpad & BTN_SR)){
             PlayerBrowseNetwork();
@@ -1285,7 +1194,7 @@ void FileSelectWindow(){
 		u8 click=0;
 		if(lastclick<20)
 			lastclick++;
-		if( (pad & (BTN_Y|BTN_SL|BTN_SR|BTN_MOUSE_LEFT)) && !(oldpad & (BTN_Y|BTN_SL|BTN_SR|BTN_MOUSE_LEFT)) )
+		if( (pad & (BTN_Y|BTN_SL|BTN_SR|PLAYER_BTN_MOUSE_LEFT)) && !(oldpad & (BTN_Y|BTN_SL|BTN_SR|PLAYER_BTN_MOUSE_LEFT)) )
 			click=1;
 
 		if(layer == 1){
@@ -1402,6 +1311,7 @@ FILE_SELECT_END:
 
 void PlayerInterface(){
 	UpdateCursor(24);
+    if(player_input_key=='o'||player_input_key=='O'){FileSelectWindow();return;}
 
 	u8 btn,newclick = 0;
 	if(sprites[0].y >= (CONT_BAR_Y+CONT_BTN_H) || sprites[0].x < CONT_BAR_X || sprites[0].x >= CONT_BAR_X+CONT_BAR_W)
@@ -1410,7 +1320,7 @@ void PlayerInterface(){
 		btn = (u8)((sprites[0].x-CONT_BAR_X)/CONT_BTN_W);
 
 	static u8 lastbtn=255;
-	if( (pad & (BTN_Y|BTN_MOUSE_LEFT)) && !(oldpad & (BTN_Y|BTN_MOUSE_LEFT)) ){
+	if( (pad & (BTN_Y|PLAYER_BTN_MOUSE_LEFT)) && !(oldpad & (BTN_Y|PLAYER_BTN_MOUSE_LEFT)) ){
 		lastbtn = btn;
 		newclick = 1;
 	}
@@ -1517,6 +1427,7 @@ DRAW_TIMER:
 
 
 int main(){
+    PlayerInputInit();
 	SetFontTilesIndex(0);
 	SetTileTable(tile_data);
 	SetSpritesTileTable(tile_data);
