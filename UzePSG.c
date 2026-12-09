@@ -725,6 +725,15 @@ static FRESULT load_vgm(u8 reload){
 	if(fr)
 		return fr;
 
+	/* packrom pads the program to 60 KiB before appending the VGM. */
+	u32 file_offset = strcmp_P((char *)as8, PSTR("/UZEPSG.UZE")) == 0 ? 61952UL : 0;
+	if(fs.fsize <= file_offset || fs.fsize - file_offset < 0x80UL ||
+	   fs.fsize - file_offset > detected_ram - 512UL - VGM_BASE_ADDR)
+		return FR_DISK_ERR;
+	fr = pf_lseek(file_offset);
+	if(fr)
+		return fr;
+
 	while(rcv_spi()!=0xFF);
 	SD_DESELECT();
 
@@ -830,13 +839,15 @@ static void UMPrint(u8 x, u8 y, const char *s){
 }
 
 
-static void UMPrintRam(u8 x, u8 y, char *s){
+static void UMPrintRamClip(u8 x, u8 y, const char *s, u8 width){
 	u8 i = 0;
-	while(1){
-		char c = s[i++];
-		if(!c)
-			break;
-		UMPrintChar(x++,y,c);
+	while(i < width && *s){
+		UMPrintChar(x + i, y, *s++);
+		i++;
+	}
+	while(i < width){
+		SetTile(x + i, y, 0);
+		i++;
 	}
 }
 
@@ -941,6 +952,32 @@ static u8 SpiRamPrintString(u8 x, u8 y, u32 pos, u8 invert, u8 fill){
 }
 
 
+/* Browser-only bounded printer.  Keep SpiRamPrintString()'s historical
+ * fill/padding semantics intact for the other UI fields that use it. */
+static u8 SpiRamPrintStringClip(u8 x, u8 y, u32 pos, u8 invert, u8 width){
+	SpiRamSeqReadStart((u8)(pos>>16),(u16)(pos&0xFFFF));
+	u8 ret = 255;
+	u8 i = 0;
+	while(i < width){
+		char c = SpiRamSeqReadU8();
+		if(ret == 255)
+			ret = (c == '/') ? 1 : 0;
+		if(c == '\0')
+			break;
+		if(invert)
+			c += 64;
+		UMPrintChar(x + i, y, c);
+		i++;
+	}
+	SpiRamSeqReadEnd();
+	while(i < width){
+		SetTile(x + i, y, 0);
+		i++;
+	}
+	return ret;
+}
+
+
 static u8 IsRootDir(){
 	u32 base = (u32)(detected_ram-512)+1;
 	u8 c = SpiRamReadU8((u8)(base>>16),(u16)(base&0xFFFF));
@@ -1002,11 +1039,7 @@ u8 LoadDirData(u8 entry, u8 root){
 	total_files = 0;
 	u8 *as8=(u8*)accum_span;
 
-	SpiRamReadInto(0,0,as8,64);
-	u32 base = (u32)(detected_ram-64);
-	SpiRamWriteFrom((u8)(base>>16),(u16)(base&0xFFFF),as8,64);
-
-	base = (u32)(entry*32UL);
+	u32 base = (u32)(entry*32UL);
 	SpiRamReadInto((u8)(base>>16),(u16)(base&0xFFFF),as8,32);
 	base = (u32)(detected_ram-512);
 	SpiRamReadInto((u8)(base>>16),(u16)(base&0xFFFF),as8,256);
@@ -1152,9 +1185,152 @@ void UpdateCursor(u8 ylimit){
 }
 
 
+#define UZEPSG_BROWSER_LIST_WIDTH     20u
+#define UZEPSG_BROWSER_PREVIEW_WIDTH  25u
+#define SONG_TITLE_BUF_LEN            64u
+#define SONG_TITLE_VISIBLE_CHARS      18u
+#define SONG_TITLE_HOLD_START         120u
+#define SONG_TITLE_SCROLL_RATE        8u
+#define SONG_TITLE_GAP                3u
+
+static u8 g_song_title_len;
+static u8 g_song_title_scroll;
+static u8 g_song_title_hold;
+static u8 g_song_title_tick;
+
+
+static u32 SongTitleAddr(void){
+	return (u32)(detected_ram - SONG_TITLE_BUF_LEN);
+}
+
+
+static u32 SpiRamReadLe32(u32 pos){
+	u32 b0 = psg_spi_read8(pos + 0u);
+	u32 b1 = psg_spi_read8(pos + 1u);
+	u32 b2 = psg_spi_read8(pos + 2u);
+	u32 b3 = psg_spi_read8(pos + 3u);
+	return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24);
+}
+
+
+static void TitleResetScroll(void){
+	u16 n = SpiRamStringLen(SongTitleAddr());
+	if(n >= SONG_TITLE_BUF_LEN)
+		n = SONG_TITLE_BUF_LEN - 1u;
+	g_song_title_len = (u8)n;
+	g_song_title_scroll = 0;
+	g_song_title_hold = SONG_TITLE_HOLD_START;
+	g_song_title_tick = 0;
+}
+
+
+/* Build the player marquee from the loaded VGM's English GD3 track title.
+ * The filename already in SPI RAM is retained as the fallback.  This runs
+ * only after a successful load, so it adds no SD seeks to the file browser. */
+static void BuildCurrentSongTitle(void){
+	u32 title_addr = SongTitleAddr();
+	u8 *buf = (u8 *)accum_span;
+
+	SpiRamCopyStringNoBuffer(title_addr, 0, SONG_TITLE_BUF_LEN);
+	TitleResetScroll();
+
+	if(vgmC.size < 0x18u)
+		return;
+
+	u32 gd3_rel = SpiRamReadLe32(VGM_BASE_ADDR + 0x14u);
+	if(gd3_rel == 0)
+		return;
+
+	if(vgmC.size < 0x20u || gd3_rel > vgmC.size - 0x20u)
+		return;
+	u32 gd3_off = 0x14u + gd3_rel;
+
+	u32 gd3_abs = VGM_BASE_ADDR + gd3_off;
+	if(psg_spi_read8(gd3_abs + 0u) != 'G' ||
+	   psg_spi_read8(gd3_abs + 1u) != 'd' ||
+	   psg_spi_read8(gd3_abs + 2u) != '3' ||
+	   psg_spi_read8(gd3_abs + 3u) != ' ')
+		return;
+
+	u32 gd3_bytes = SpiRamReadLe32(gd3_abs + 8u);
+	u32 avail = vgmC.size - (gd3_off + 12u);
+	if(gd3_bytes > avail)
+		gd3_bytes = avail;
+	if(gd3_bytes > ((SONG_TITLE_BUF_LEN - 1u) * 2u))
+		gd3_bytes = (SONG_TITLE_BUF_LEN - 1u) * 2u;
+	if(gd3_bytes < 2u)
+		return;
+
+	spi_read_block(gd3_abs + 12u, buf, (u16)gd3_bytes);
+
+	u8 out = 0;
+	for(u16 in=0; in+1u<gd3_bytes && out<(SONG_TITLE_BUF_LEN-1u); in+=2u){
+		u8 lo = buf[in];
+		u8 hi = buf[in+1u];
+		if(lo == 0 && hi == 0)
+			break;
+		buf[out++] = (hi == 0 && lo >= 32u && lo <= 126u) ? lo : '?';
+	}
+	if(out == 0)
+		return;
+	buf[out] = 0;
+	SpiRamWriteFrom((u8)(title_addr >> 16), (u16)(title_addr & 0xFFFFu), buf, (u16)(out + 1u));
+	TitleResetScroll();
+}
+
+
 static void PrintSongTitle(u8 x, u8 y, u8 len){
-	for(u8 i=0; i<len; i++)
-		SetTile(x+i,y,0);
+	u8 i;
+	u32 title_addr = SongTitleAddr();
+	if(g_song_title_len == 0){
+		for(i=0; i<len; i++)
+			SetTile(x+i,y,0);
+		return;
+	}
+	if(g_song_title_len <= len){
+		for(i=0; i<g_song_title_len; i++)
+			UMPrintChar(x+i,y,(char)SpiRamReadU8((u8)((title_addr+i)>>16),(u16)((title_addr+i)&0xFFFFu)));
+		while(i<len){
+			SetTile(x+i,y,0);
+			i++;
+		}
+		return;
+	}
+
+	u8 cycle_len = (u8)(g_song_title_len + SONG_TITLE_GAP);
+	for(i=0; i<len; i++){
+		u8 idx = (u8)(g_song_title_scroll + i);
+		while(idx >= cycle_len)
+			idx = (u8)(idx - cycle_len);
+		if(idx < g_song_title_len){
+			u32 pos = title_addr + idx;
+			UMPrintChar(x+i,y,(char)SpiRamReadU8((u8)(pos>>16),(u16)(pos&0xFFFFu)));
+		}else{
+			SetTile(x+i,y,0);
+		}
+	}
+}
+
+
+static void UpdateSongTitleScroll(void){
+	if(g_song_title_len <= SONG_TITLE_VISIBLE_CHARS){
+		g_song_title_scroll = 0;
+		g_song_title_hold = SONG_TITLE_HOLD_START;
+		g_song_title_tick = 0;
+		return;
+	}
+	u8 cycle_len = (u8)(g_song_title_len + SONG_TITLE_GAP);
+	if(g_song_title_scroll == 0 && g_song_title_hold){
+		g_song_title_hold--;
+		return;
+	}
+	if(++g_song_title_tick >= SONG_TITLE_SCROLL_RATE){
+		g_song_title_tick = 0;
+		if(++g_song_title_scroll >= cycle_len){
+			g_song_title_scroll = 0;
+			g_song_title_hold = SONG_TITLE_HOLD_START;
+		}
+	}
 }
 
 
@@ -1197,14 +1373,14 @@ void FileSelectWindow(){
 				loaded_dir=1;
 				notroot = !IsRootDir();
 				UMPrint(0,0,PSTR("Dir: "));
-				SpiRamPrintString(5,0,(u32)(detected_ram-512),0,SCREEN_TILES_H-6);
+				SpiRamPrintStringClip(5,0,(u32)(detected_ram-512),0,SCREEN_TILES_H-6);
 			}
 			UMPrint(5,3,notroot?PSTR(".."):PSTR("."));
 
 			for(u16 i=0; i<10; i++){
 				if(foff+i >= total_files)
 					break;
-				SpiRamPrintString(5,4+i,((foff+i)*32),0,0);
+				SpiRamPrintStringClip(5,4+i,((foff+i)*32),0,UZEPSG_BROWSER_LIST_WIDTH);
 				if(line == (i+4)){
 					for(u8 k=5;k<26;k++)
 						vram[(line*VRAM_TILES_H)+k] += 64;
@@ -1213,29 +1389,26 @@ void FileSelectWindow(){
 
 			if(last_line != line){
 				last_line = line;
+				for(u8 i=0; i<SCREEN_TILES_H; i++)
+					SetTile(i,1,0);
 				if(line>3 && line<4+10 && (foff+(line-4))<total_files){
 					u32 fbase = (u32)((foff+(line-4))*32);
 					SpiRamReadInto((u8)(fbase>>16),(u16)(fbase&0xFFFF),as8,32);
 					if(as8[0]!='/'){
 						FRESULT res = pf_open((const char*)as8);
 						if(!res){
-							WORD br;
+							UINT br;
 							pf_lseek(0);
 							pf_read(as8,0x40,&br);
 							while(rcv_spi()!=0xFF);
 							UMPrint(0,1,PSTR("Title:"));
-							UMPrintRam(7,1,(char*)as8);
+							UMPrintRamClip(7,1,(char*)as8,UZEPSG_BROWSER_PREVIEW_WIDTH);
 						}else{
 							UMPrint(0,1,PSTR("(File)"));
 						}
 					}else{
 						UMPrint(0,1,PSTR("(Directory)"));
-						for(u8 i=11; i<27; i++)
-							SetTile(i,1,0);
 					}
-				}else{
-					for(u8 i=0; i<27; i++)
-						SetTile(i,1,0);
 				}
 			}
 
@@ -1261,6 +1434,7 @@ void FileSelectWindow(){
 						}else{
 							FRESULT fr = load_vgm(0);
 							if(fr == FR_OK && start_vgm(1) == 0){
+								BuildCurrentSongTitle();
 								g_ff_mul = 1; play_state = PS_LOADED | PS_PLAYING;
 							}else{
 								g_psg.paused = 1; SpiRamWriteU8(0,0,0); ClearVram(); loaded_dir=0;
@@ -1280,9 +1454,8 @@ void FileSelectWindow(){
 		}
 	}
 FILE_SELECT_END:
-	SpiRamCopyStringNoBuffer((u32)(detected_ram-64), 0, 64);
 	play_state &= ~PS_DRAWN;
-	PrintSongTitle((CONT_BAR_X/8),(CONT_BAR_Y/8)+2,20);
+	PrintSongTitle((CONT_BAR_X/8),(CONT_BAR_Y/8)+2,SONG_TITLE_VISIBLE_CHARS);
 	if(sprites[0].y>20)
 		sprites[0].y=18;
 	WaitVsync(1);
@@ -1366,8 +1539,13 @@ void update_psg(){
 	if(!(play_state & PS_DRAWN)){
 		ClearVram();
 		DrawMap(5,0,buttons_map);
-		PrintSongTitle((CONT_BAR_X/8),(CONT_BAR_Y/8)+2,20);
+		PrintSongTitle((CONT_BAR_X/8),(CONT_BAR_Y/8)+2,SONG_TITLE_VISIBLE_CHARS);
 		play_state |= PS_DRAWN;
+	}else{
+		u8 prev_scroll = g_song_title_scroll;
+		UpdateSongTitleScroll();
+		if(g_song_title_scroll != prev_scroll)
+			PrintSongTitle((CONT_BAR_X/8),(CONT_BAR_Y/8)+2,SONG_TITLE_VISIBLE_CHARS);
 	}
 
 	if( (play_state & PS_PAUSE) || !(play_state & PS_PLAYING) ){
@@ -1432,6 +1610,8 @@ int main(){
 		goto MAIN_FAIL;
 	}else{
 		detected_ram = (u32)(bank_count*(64UL*1024UL));
+		SpiRamWriteU8((u8)(SongTitleAddr()>>16),(u16)(SongTitleAddr()&0xFFFFu),0);
+		TitleResetScroll();
 		u8 moff = 21;
 		if(bank_count > 1)
 			moff++;
@@ -1444,8 +1624,15 @@ int main(){
 		WaitVsync(60);
 	}
 
-	SpiRamWriteStringEntryFlash(0, PSTR("Select File ^"));
 	NextDir(NULL);
+	/* The only required SD file is this ROM, including its bundled VGM. */
+	SpiRamWriteStringEntryFlash(0, PSTR("/UZEPSG.UZE"));
+	if(load_vgm(0) == FR_OK && start_vgm(1) == 0){
+		BuildCurrentSongTitle();
+		play_state = PS_LOADED | PS_PLAYING;
+	}else{
+		stop_vgm();
+	}
 	SpiRamPrintString(4,0,(u32)(detected_ram-512),0,4);
 	SetRenderingParameters(33,16);
 

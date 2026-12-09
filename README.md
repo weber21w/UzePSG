@@ -13,7 +13,9 @@ A lightweight **PSG VGM player** for **Uzebox** that emulates **up to 2× SN7648
 - **Real-time VGM parser:** SN (`0x50`), AY#0/AY#1 (`0xA0/0xA1`), waits (`0x61/0x62/0x63/0x70..0x7F`), end (`0x66`), fast skip for data blocks.
 - **SPI-RAM streaming path** with small read-ahead cache; **all positions are file-relative** for reliable reloads.
 - **Per-frame mixer** at Uzebox line rate with optional dual-mix autogain and light soft-knee to reduce clipping.
-- File browser UI, pause/play/FF, on-screen timer, master volume.
+- File browser UI with bounded text, pause/play/FF, on-screen timer, master volume.
+- Scrolling GD3 track titles, with filename fallback.
+- Single padded `.uze` containing its bundled VGM; no separate runtime data file required.
 
 ## Systems this can play VGM for (PSG-only titles)
 
@@ -50,15 +52,23 @@ A lightweight **PSG VGM player** for **Uzebox** that emulates **up to 2× SN7648
 
 ## Building
 
-1. Install the Uzebox SDK/toolchain.  
-2. Place sources in a project directory.  
-3. `make` to build the ROM.
+Place the repository at `uzebox-master/demos/UzePSG/` and use the unmodified upstream Uzebox kernel with channel-free mixer support (commit `0d8af44` or later). The Makefile sets `NO_CHANNELS=1` for the custom mixer.
+
+```sh
+make -C default
+```
+
+A packrom build with `dependency=` support embeds `vgm/ST-WOD-1.VGM` after the padded program in `default/UzePSG.uze`. To choose another compatible source VGM:
+
+```sh
+make -C default BUNDLED_VGM=/path/to/song.vgm
+```
 
 ## Usage
 
-1. Copy **`.VGM`** files to SD (VGZ not yet supported).  
-2. Boot Uzebox → file selector → pick a track.  
-3. Playback streams from **SPI RAM**; loader fills from SD. Controls: pause/play/FF, master volume. Timer shows **MM:SS:ff**.
+Copy only **`UZEPSG.UZE`** to the SD-card root and launch it. The bundled track plays automatically. No separate music or data files are required. The included track needs at least 128 KiB SPI RAM.
+
+The file browser can also select optional uncompressed VGM files already on the SD card. Playback streams from SPI RAM after loading. Controls include pause/play/FF and master volume; the timer shows **MM:SS:ff**.
 
 ## Technical Notes
 
@@ -73,7 +83,6 @@ A lightweight **PSG VGM player** for **Uzebox** that emulates **up to 2× SN7648
 - **VGZ** (gzip) decompression
 - Per-song gain suggestion from header
 - Optional DC-block / alternate clip curves
-- Metadata/title extraction
 - Playlists & UI polish
 
 ## License

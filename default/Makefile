@@ -4,6 +4,8 @@ MCU = atmega644
 TARGET = $(PROJECT).elf
 CC = avr-gcc
 INFO=../gameinfo.properties
+BUNDLED_VGM ?= ../vgm/ST-WOD-1.VGM
+PACK_INFO = $(PROJECT).pack.properties
 UZEBIN_DIR = ../../../bin
 
 ## Kernel settings
@@ -109,8 +111,18 @@ $(TARGET): $(OBJECTS)
 %.lss: $(TARGET)
 	avr-objdump -h -S $< > $@
 
-%.uze: $(TARGET)
-	-$(UZEBIN_DIR)/packrom $(PROJECT).hex $@ $(INFO)
+# Keep the selected source VGM inside the padded UZE dependency payload.
+$(PACK_INFO): $(INFO) FORCE
+	cat $(INFO) > $@.tmp
+	printf 'dependency=%s\n' '$(BUNDLED_VGM)' >> $@.tmp
+	cmp -s $@.tmp $@ || mv $@.tmp $@
+	rm -f $@.tmp
+
+%.uze: $(PROJECT).hex $(PACK_INFO) $(BUNDLED_VGM)
+	$(UZEBIN_DIR)/packrom $(PROJECT).hex $@ $(PACK_INFO)
+
+.PHONY: FORCE
+FORCE:
 
 size: ${TARGET}
 	@echo
@@ -119,7 +131,7 @@ size: ${TARGET}
 ## Clean target
 .PHONY: clean
 clean:
-	-rm -rf $(RESOURCES) $(OBJECTS) $(PROJECT).* dep/* *.uze
+	-rm -rf $(RESOURCES) $(OBJECTS) $(PROJECT).* dep/* *.uze $(PACK_INFO) $(PACK_INFO).tmp
 
 
 ## Other dependencies

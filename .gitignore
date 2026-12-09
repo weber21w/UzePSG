@@ -1,0 +1,21 @@
+# Build outputs and local emulator files.
+*.o
+*.elf
+*.hex
+*.eep
+*.lss
+*.map
+*.uze
+*.pack.properties
+*.pack.properties.tmp
+dep/
+*.exe
+*.zip
+*.cfg
+*.bin
+__pycache__/
+
+# Old alternate build and personal music collection.
+/default1/
+/vgm/*
+!/vgm/ST-WOD-1.VGM
