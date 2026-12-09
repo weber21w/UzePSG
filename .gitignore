@@ -19,3 +19,5 @@ __pycache__/
 /default1/
 /vgm/*
 !/vgm/ST-WOD-1.VGM
+
+/default/player_common_test

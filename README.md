@@ -88,3 +88,7 @@ The file browser can also select optional uncompressed VGM files already on the 
 ## License
 
 **GPL-3.0**.
+
+## Shared metadata and title display
+
+The identical headers in [`player_common/`](player_common/README.md) are shared with UzePSG, UzeVBP, UzeGBP, UzeWSP and UzePOKEY. VGM files use the same bounds-checked GD3 reader; metadata-free files fall back to their selected filename. Titles use an 18-column field, a 120-frame initial hold, one step per eight frames, and a three-space wrap gap. The common code allocates no persistent text buffer; each player retains its own storage and audio path.

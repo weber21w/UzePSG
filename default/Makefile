@@ -1,3 +1,4 @@
+HOSTCC ?= cc
 ## General Flags
 PROJECT = UzePSG
 MCU = atmega644
@@ -137,3 +138,9 @@ clean:
 ## Other dependencies
 -include $(shell mkdir dep 2>/dev/null) $(wildcard dep/*)
 
+
+.PHONY: test-common
+test-common:
+	$(HOSTCC) -std=c99 -Wall -Wextra -Werror -fsanitize=address,undefined ../tests/player_common_test.c -o player_common_test
+	./player_common_test
+	rm -f player_common_test

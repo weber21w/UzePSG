@@ -1,4 +1,6 @@
 #include "UzePSG.h"
+#include "player_common/vgm_metadata.h"
+#include "player_common/title_scroll.h"
 
 static inline s8 _sat8(s32 x){
 	if(x > 127)
@@ -1187,11 +1189,11 @@ void UpdateCursor(u8 ylimit){
 
 #define UZEPSG_BROWSER_LIST_WIDTH     20u
 #define UZEPSG_BROWSER_PREVIEW_WIDTH  25u
-#define SONG_TITLE_BUF_LEN            64u
-#define SONG_TITLE_VISIBLE_CHARS      18u
-#define SONG_TITLE_HOLD_START         120u
-#define SONG_TITLE_SCROLL_RATE        8u
-#define SONG_TITLE_GAP                3u
+#define SONG_TITLE_BUF_LEN PLAYER_TITLE_BYTES
+#define SONG_TITLE_VISIBLE_CHARS PLAYER_TITLE_COLUMNS
+#define SONG_TITLE_HOLD_START PLAYER_TITLE_HOLD
+#define SONG_TITLE_SCROLL_RATE PLAYER_TITLE_RATE
+#define SONG_TITLE_GAP PLAYER_TITLE_GAP
 
 static u8 g_song_title_len;
 static u8 g_song_title_scroll;
@@ -1204,13 +1206,7 @@ static u32 SongTitleAddr(void){
 }
 
 
-static u32 SpiRamReadLe32(u32 pos){
-	u32 b0 = psg_spi_read8(pos + 0u);
-	u32 b1 = psg_spi_read8(pos + 1u);
-	u32 b2 = psg_spi_read8(pos + 2u);
-	u32 b3 = psg_spi_read8(pos + 3u);
-	return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24);
-}
+
 
 
 static void TitleResetScroll(void){
@@ -1228,109 +1224,32 @@ static void TitleResetScroll(void){
  * The filename already in SPI RAM is retained as the fallback.  This runs
  * only after a successful load, so it adds no SD seeks to the file browser. */
 static void BuildCurrentSongTitle(void){
-	u32 title_addr = SongTitleAddr();
-	u8 *buf = (u8 *)accum_span;
-
-	SpiRamCopyStringNoBuffer(title_addr, 0, SONG_TITLE_BUF_LEN);
-	TitleResetScroll();
-
-	if(vgmC.size < 0x18u)
-		return;
-
-	u32 gd3_rel = SpiRamReadLe32(VGM_BASE_ADDR + 0x14u);
-	if(gd3_rel == 0)
-		return;
-
-	if(vgmC.size < 0x20u || gd3_rel > vgmC.size - 0x20u)
-		return;
-	u32 gd3_off = 0x14u + gd3_rel;
-
-	u32 gd3_abs = VGM_BASE_ADDR + gd3_off;
-	if(psg_spi_read8(gd3_abs + 0u) != 'G' ||
-	   psg_spi_read8(gd3_abs + 1u) != 'd' ||
-	   psg_spi_read8(gd3_abs + 2u) != '3' ||
-	   psg_spi_read8(gd3_abs + 3u) != ' ')
-		return;
-
-	u32 gd3_bytes = SpiRamReadLe32(gd3_abs + 8u);
-	u32 avail = vgmC.size - (gd3_off + 12u);
-	if(gd3_bytes > avail)
-		gd3_bytes = avail;
-	if(gd3_bytes > ((SONG_TITLE_BUF_LEN - 1u) * 2u))
-		gd3_bytes = (SONG_TITLE_BUF_LEN - 1u) * 2u;
-	if(gd3_bytes < 2u)
-		return;
-
-	spi_read_block(gd3_abs + 12u, buf, (u16)gd3_bytes);
-
-	u8 out = 0;
-	for(u16 in=0; in+1u<gd3_bytes && out<(SONG_TITLE_BUF_LEN-1u); in+=2u){
-		u8 lo = buf[in];
-		u8 hi = buf[in+1u];
-		if(lo == 0 && hi == 0)
-			break;
-		buf[out++] = (hi == 0 && lo >= 32u && lo <= 126u) ? lo : '?';
-	}
-	if(out == 0)
-		return;
-	buf[out] = 0;
-	SpiRamWriteFrom((u8)(title_addr >> 16), (u16)(title_addr & 0xFFFFu), buf, (u16)(out + 1u));
-	TitleResetScroll();
+    char *title = (char *)(void *)accum_span;
+    u32 title_addr = SongTitleAddr();
+    if(VgmGd3ReadField(psg_spi_read8, VGM_BASE_ADDR, vgmC.size,
+            VGM_GD3_TRACK_EN, title, SONG_TITLE_BUF_LEN)){
+        SpiRamWriteFrom((u8)(title_addr >> 16), (u16)title_addr,
+                        (u8 *)title, (u16)strlen(title) + 1U);
+    }else{
+        SpiRamCopyStringNoBuffer(title_addr, 0, SONG_TITLE_BUF_LEN);
+    }
+    TitleResetScroll();
 }
 
 
 static void PrintSongTitle(u8 x, u8 y, u8 len){
-	u8 i;
-	u32 title_addr = SongTitleAddr();
-	if(g_song_title_len == 0){
-		for(i=0; i<len; i++)
-			SetTile(x+i,y,0);
-		return;
-	}
-	if(g_song_title_len <= len){
-		for(i=0; i<g_song_title_len; i++)
-			UMPrintChar(x+i,y,(char)SpiRamReadU8((u8)((title_addr+i)>>16),(u16)((title_addr+i)&0xFFFFu)));
-		while(i<len){
-			SetTile(x+i,y,0);
-			i++;
-		}
-		return;
-	}
-
-	u8 cycle_len = (u8)(g_song_title_len + SONG_TITLE_GAP);
-	for(i=0; i<len; i++){
-		u8 idx = (u8)(g_song_title_scroll + i);
-		while(idx >= cycle_len)
-			idx = (u8)(idx - cycle_len);
-		if(idx < g_song_title_len){
-			u32 pos = title_addr + idx;
-			UMPrintChar(x+i,y,(char)SpiRamReadU8((u8)(pos>>16),(u16)(pos&0xFFFFu)));
-		}else{
-			SetTile(x+i,y,0);
-		}
-	}
+    u32 base = SongTitleAddr();
+    for(u8 i = 0; i < len; i++){
+        u8 index = PlayerTitleIndex(g_song_title_len, g_song_title_scroll, i, len);
+        if(index == PLAYER_TITLE_BLANK) SetTile(x + i, y, 0);
+        else UMPrintChar(x + i, y, (char)psg_spi_read8(base + index));
+    }
 }
 
 
 static void UpdateSongTitleScroll(void){
-	if(g_song_title_len <= SONG_TITLE_VISIBLE_CHARS){
-		g_song_title_scroll = 0;
-		g_song_title_hold = SONG_TITLE_HOLD_START;
-		g_song_title_tick = 0;
-		return;
-	}
-	u8 cycle_len = (u8)(g_song_title_len + SONG_TITLE_GAP);
-	if(g_song_title_scroll == 0 && g_song_title_hold){
-		g_song_title_hold--;
-		return;
-	}
-	if(++g_song_title_tick >= SONG_TITLE_SCROLL_RATE){
-		g_song_title_tick = 0;
-		if(++g_song_title_scroll >= cycle_len){
-			g_song_title_scroll = 0;
-			g_song_title_hold = SONG_TITLE_HOLD_START;
-		}
-	}
+    PlayerTitleAdvance(g_song_title_len, SONG_TITLE_VISIBLE_CHARS,
+        &g_song_title_scroll, &g_song_title_hold, &g_song_title_tick);
 }
 
 
